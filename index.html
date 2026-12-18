@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Beat Flash</title>
+<style>
+  :root { --accent: #ffffff; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #000; color: #eee;
+    font: 16px/1.4 -apple-system, system-ui, sans-serif; }
+  #flash { position: fixed; inset: 0; background: var(--accent); opacity: 0;
+    pointer-events: none; transition: opacity 60ms linear; z-index: 0; }
+  main { position: relative; z-index: 1; max-width: 460px; margin: 0 auto;
+    padding: max(24px, env(safe-area-inset-top)) 20px 32px; }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  .sub { color: #999; margin: 0 0 20px; font-size: 14px; }
+  .card { background: rgba(30,30,30,.85); border-radius: 16px; padding: 16px; margin-bottom: 14px;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  button { width: 100%; padding: 16px; font-size: 18px; font-weight: 600; border: 0;
+    border-radius: 14px; background: #fff; color: #000; cursor: pointer; }
+  button.secondary { background: #2a2a2a; color: #eee; font-size: 15px; padding: 12px; }
+  button.stop { background: #ff453a; color: #fff; }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; }
+  label { display: block; font-size: 14px; color: #bbb; margin: 10px 0 6px; }
+  input[type=range] { width: 100%; }
+  select, input[type=color] { width: 100%; padding: 10px; border-radius: 10px; border: 0;
+    background: #2a2a2a; color: #eee; font-size: 15px; height: 42px; }
+  .seg { display: flex; background: #2a2a2a; border-radius: 10px; padding: 3px; }
+  .seg button { background: transparent; color: #bbb; font-size: 14px; padding: 9px; border-radius: 8px; }
+  .seg button.on { background: #555; color: #fff; }
+  #meter { height: 10px; background: #2a2a2a; border-radius: 5px; overflow: hidden; margin-top: 8px; }
+  #meterFill { height: 100%; width: 0; background: linear-gradient(90deg,#30d158,#ffd60a,#ff453a); }
+  #status { font-size: 13px; color: #aaa; margin-top: 10px; min-height: 1.4em; }
+  .stats { display: flex; justify-content: space-between; font-size: 13px; color: #999; margin-top: 8px; }
+  #bpm { font-size: 32px; font-weight: 700; color: #fff; }
+  .hidden { display: none; }
+  .note { font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+<div id="flash"></div>
+<main>
+  <h1>⚡ Beat Flash</h1>
+  <p class="sub">Flashes your light to the beat of the music.</p>
+
+  <div class="card">
+    <label style="margin-top:0">Audio source</label>
+    <div class="seg" id="srcSeg">
+      <button data-v="mic" class="on">🎤 Microphone</button>
+      <button data-v="file">🎵 Audio file</button>
+    </div>
+    <div id="fileBox" class="hidden">
+      <label>Pick a song</label>
+      <input type="file" id="fileInput" accept="audio/*" style="width:100%;color:#bbb">
+      <audio id="player" controls style="width:100%;margin-top:10px" class="hidden"></audio>
+    </div>
+
+    <label>Light output</label>
+    <div class="seg" id="outSeg">
+      <button data-v="auto" class="on">Auto</button>
+      <button data-v="torch">Flashlight</button>
+      <button data-v="screen">Screen</button>
+    </div>
+    <p class="note" id="outNote">Auto uses the flashlight if the browser allows it, otherwise the screen.</p>
+  </div>
+
+  <div class="card">
+    <button id="startBtn">Start</button>
+    <div id="meter"><div id="meterFill"></div></div>
+    <div class="stats"><span>Beats: <b id="beatCount">0</b></span><span>Light: <b id="lightKind">–</b></span></div>
+    <div style="text-align:center;margin-top:8px"><span id="bpm">–</span> <span style="color:#999">BPM</span></div>
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <label style="margin-top:0">Mode</label>
+    <select id="mode">
+      <option value="beat">Beat: flash on each kick/bass hit</option>
+      <option value="level">Level: light follows loudness</option>
+      <option value="strobe">Strobe: steady pulse at detected BPM</option>
+    </select>
+
+    <label>Sensitivity <span id="sensVal"></span></label>
+    <input type="range" id="sens" min="1" max="100" value="60">
+
+    <label>Flash length <span id="lenVal"></span></label>
+    <input type="range" id="len" min="30" max="400" value="90">
+
+    <label>Frequency focus</label>
+    <select id="band">
+      <option value="bass">Bass / kick (20–150 Hz)</option>
+      <option value="low">Low-mid (150–500 Hz)</option>
+      <option value="snare">Snare / claps (1–4 kHz)</option>
+      <option value="all">Full spectrum</option>
+    </select>
+
+    <div class="row">
+      <div><label>Screen color</label><input type="color" id="color" value="#ffffff"></div>
+      <div><label>&nbsp;</label><button class="secondary" id="rainbow">🌈 Rainbow: off</button></div>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const flashEl = $('flash');
+  const state = {
+    src: 'mic', out: 'auto', running: false, rainbow: false, hue: 0,
+    ctx: null, analyser: null, stream: null, sourceNode: null,
+    torchTrack: null, torchOn: false, offTimer: null,
+    history: [], lastBeat: 0, beatTimes: [], beats: 0, bpm: 0,
+    strobeTimer: null, wakeLock: null, raf: 0, fileNode: null,
+  };
+
+  // ---------- UI wiring ----------
+  function seg(id, key, cb) {
+    $(id).querySelectorAll('button').forEach(b => b.onclick = () => {
+      $(id).querySelectorAll('button').forEach(x => x.classList.remove('on'));
+      b.classList.add('on'); state[key] = b.dataset.v; cb && cb();
+    });
+  }
+  seg('srcSeg', 'src', () => {
+    $('fileBox').classList.toggle('hidden', state.src !== 'file');
+    if (state.running) stop();
+  });
+  seg('outSeg', 'out', () => { if (state.running) stop(); });
+
+  const showVals = () => {
+    $('sensVal').textContent = $('sens').value;
+    $('lenVal').textContent = $('len').value + ' ms';
+  };
+  $('sens').oninput = $('len').oninput = showVals; showVals();
+  $('color').oninput = e => document.documentElement.style.setProperty('--accent', e.target.value);
+  $('rainbow').onclick = () => {
+    state.rainbow = !state.rainbow;
+    $('rainbow').textContent = '🌈 Rainbow: ' + (state.rainbow ? 'on' : 'off');
+  };
+  $('mode').onchange = () => { clearInterval(state.strobeTimer); state.strobeTimer = null; lightOff(); };
+  $('fileInput').onchange = e => {
+    const f = e.target.files[0]; if (!f) return;
+    const p = $('player'); p.src = URL.createObjectURL(f); p.classList.remove('hidden');
+  };
+  $('startBtn').onclick = () => state.running ? stop() : start();
+
+  const status = t => $('status').textContent = t;
+
+  // ---------- Torch ----------
+  async function initTorch() {
+    if (!navigator.mediaDevices?.getUserMedia) return false;
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } }, audio: false });
+      const track = s.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (!caps.torch) { track.stop(); return false; }
+      await track.applyConstraints({ advanced: [{ torch: false }] });
+      state.torchTrack = track;
+      return true;
+    } catch (e) { return false; }
+  }
+  function setTorch(on) {
+    if (!state.torchTrack || state.torchOn === on) return;
+    state.torchOn = on;
+    state.torchTrack.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {});
+  }
+
+  // ---------- Light control ----------
+  function setScreen(level) {
+    if (state.rainbow && level > 0) {
+      state.hue = (state.hue + 37) % 360;
+      document.documentElement.style.setProperty('--accent', `hsl(${state.hue},100%,55%)`);
+    }
+    flashEl.style.opacity = level;
+  }
+  function lightOn(level = 1) {
+    if (state.torchTrack) setTorch(level > 0.15);
+    else setScreen(level);
+  }
+  function lightOff() {
+    if (state.torchTrack) setTorch(false);
+    setScreen(0);
+  }
+  function pulse() {
+    lightOn(1);
+    clearTimeout(state.offTimer);
+    state.offTimer = setTimeout(lightOff, +$('len').value);
+  }
+
+  // ---------- Start / stop ----------
+  async function start() {
+    try {
+      state.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      await state.ctx.resume();
+      const an = state.ctx.createAnalyser();
+      an.fftSize = 2048; an.smoothingTimeConstant = 0.2;
+      state.analyser = an;
+
+      if (state.src === 'mic') {
+        status('Asking for microphone…');
+        state.stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+        state.sourceNode = state.ctx.createMediaStreamSource(state.stream);
+        state.sourceNode.connect(an);
+      } else {
+        const p = $('player');
+        if (!p.src) { status('Pick an audio file first.'); state.ctx.close(); return; }
+        if (!state.fileNode || state.fileNode.context !== state.ctx) {
+          // A media element can only be wired to one context; recreate the element if needed.
+          const np = p.cloneNode(true); p.replaceWith(np); np.id = 'player';
+          state.fileNode = state.ctx.createMediaElementSource(np);
+        }
+        state.fileNode.connect(an); an.connect(state.ctx.destination);
+        $('player').play();
+      }
+
+      let useTorch = false;
+      if (state.out !== 'screen') {
+        status('Checking for flashlight…');
+        useTorch = await initTorch();
+        if (!useTorch && state.out === 'torch')
+          status('This browser does not allow flashlight control (iPhone browsers never do). Using the screen.');
+      }
+      $('lightKind').textContent = useTorch ? 'Flashlight' : 'Screen';
+      if (!useTorch && state.out !== 'torch') status(state.out === 'screen' ? 'Flashing the screen.' :
+        'No flashlight access here, so the screen will flash. Turn brightness all the way up.');
+      if (useTorch) status('Flashlight ready.');
+
+      try { state.wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+
+      state.running = true; state.history = []; state.beatTimes = []; state.beats = 0;
+      $('startBtn').textContent = 'Stop'; $('startBtn').classList.add('stop');
+      loop();
+    } catch (e) {
+      status('Could not start: ' + (e.message || e.name));
+      stop();
+    }
+  }
+
+  function stop() {
+    state.running = false;
+    cancelAnimationFrame(state.raf);
+    clearInterval(state.strobeTimer); state.strobeTimer = null;
+    clearTimeout(state.offTimer);
+    lightOff();
+    state.torchTrack?.stop(); state.torchTrack = null; state.torchOn = false;
+    state.stream?.getTracks().forEach(t => t.stop()); state.stream = null;
+    if (state.src === 'file') $('player').pause();
+    state.ctx?.close().catch(() => {}); state.ctx = null; state.fileNode = null;
+    state.wakeLock?.release?.(); state.wakeLock = null;
+    $('startBtn').textContent = 'Start'; $('startBtn').classList.remove('stop');
+    $('meterFill').style.width = '0';
+  }
+
+  // ---------- Analysis ----------
+  const BANDS = { bass: [20, 150], low: [150, 500], snare: [1000, 4000], all: [20, 16000] };
+
+  function bandEnergy(freq) {
+    const [lo, hi] = BANDS[$('band').value];
+    const binHz = state.ctx.sampleRate / state.analyser.fftSize;
+    const a = Math.max(1, Math.floor(lo / binHz)), b = Math.min(freq.length - 1, Math.ceil(hi / binHz));
+    let sum = 0;
+    for (let i = a; i <= b; i++) sum += freq[i];
+    return sum / ((b - a + 1) * 255);
+  }
+
+  function updateBpm(now) {
+    state.beatTimes.push(now);
+    state.beatTimes = state.beatTimes.filter(t => now - t < 8000);
+    if (state.beatTimes.length < 4) return;
+    const gaps = [];
+    for (let i = 1; i < state.beatTimes.length; i++) gaps.push(state.beatTimes[i] - state.beatTimes[i - 1]);
+    gaps.sort((x, y) => x - y);
+    let g = gaps[gaps.length >> 1];
+    while (g < 300) g *= 2;  // fold into 60–200 BPM
+    while (g > 1000) g /= 2;
+    state.bpm = Math.round(60000 / g);
+    $('bpm').textContent = state.bpm;
+  }
+
+  function loop() {
+    if (!state.running) return;
+    const freq = new Uint8Array(state.analyser.frequencyBinCount);
+    state.analyser.getByteFrequencyData(freq);
+    const e = bandEnergy(freq);
+    const now = performance.now();
+    $('meterFill').style.width = Math.min(100, e * 140) + '%';
+
+    // Running average over ~1 s of frames
+    state.history.push(e);
+    if (state.history.length > 60) state.history.shift();
+    const avg = state.history.reduce((s, v) => s + v, 0) / state.history.length;
+    const variance = state.history.reduce((s, v) => s + (v - avg) ** 2, 0) / state.history.length;
+    const sens = +$('sens').value / 100;          // 0.01..1
+    const threshold = avg + Math.sqrt(variance) * (2.2 - sens * 1.8) + 0.02;
+    const minGap = 200;                            // ms, caps at ~300 BPM
+    const isBeat = e > threshold && e > 0.08 && now - state.lastBeat > minGap;
+
+    if (isBeat) {
+      state.lastBeat = now; state.beats++;
+      $('beatCount').textContent = state.beats;
+      updateBpm(now);
+    }
+
+    const mode = $('mode').value;
+    if (mode === 'beat') {
+      if (isBeat) pulse();
+    } else if (mode === 'level') {
+      const lvl = Math.max(0, Math.min(1, (e - avg * 0.6) * (2 + sens * 8)));
+      if (state.torchTrack) setTorch(lvl > 0.5); else setScreen(lvl);
+    } else if (mode === 'strobe') {
+      if (state.bpm && !state.strobeTimer) {
+        const period = 60000 / state.bpm;
+        state.strobeTimer = setInterval(pulse, period);
+        state.strobeBpm = state.bpm;
+      } else if (state.strobeTimer && Math.abs(state.bpm - state.strobeBpm) > 3) {
+        clearInterval(state.strobeTimer); state.strobeTimer = null;  // re-sync to new tempo
+      }
+      if (isBeat && state.strobeTimer) {           // phase-align to real beats
+        clearInterval(state.strobeTimer);
+        pulse();
+        state.strobeTimer = setInterval(pulse, 60000 / state.bpm);
+        state.strobeBpm = state.bpm;
+      }
+    }
+    state.raf = requestAnimationFrame(loop);
+  }
+
+  document.addEventListener('visibilitychange', () => { if (document.hidden && state.running) stop(); });
+})();
+</script>
+</body>
+</html>
